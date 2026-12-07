@@ -672,13 +672,18 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             for variabel in deltabell["statistikkvariabler"]:
                 col_num = int(variabel["kolonnenummer"]) - 1
                 col = data_to_validate[deltabell_name].iloc[:, col_num].copy()
+                if (
+                    pd.api.types.is_string_dtype(col)
+                    or col.map(
+                        lambda x: isinstance(x, str),
+                    ).any()  # Object dtype, which is the standard string dtype in pandas < 3.0 not recognized.
+                ):
+                    col = col.str.replace(",", ".", regex=False).mask(
+                        col == "",
+                    )  # Empty cells is ok, because Statbanken allows it?
+
                 # Check if can be converted to float and int
                 try:
-                    if pd.api.types.is_string_dtype(col):
-                        col = col.str.replace(",", ".", regex=False).replace(
-                            "",
-                            "0",
-                        )  # Empty cells is ok, because Statbanken allows it?
                     col.astype("Float64")
                 except ValueError as e:
                     validation_errors[

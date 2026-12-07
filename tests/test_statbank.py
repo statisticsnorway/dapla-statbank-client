@@ -863,7 +863,7 @@ def test_round_data_handles_null(
 
     transfer_data_fixture[subtable_name]["3"] = pd.Series(
         ["1.5", None, "3.5"],
-    ).map(Decimal)
+    ).map(Decimal, na_action="ignore")
     transfer_data_fixture[subtable_name]["4"] = pd.Series(
         ["1.15", None, "3.35"],
         dtype=pd.ArrowDtype(pa.decimal256(precision=4, scale=2)),

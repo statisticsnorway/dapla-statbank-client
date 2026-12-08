@@ -170,7 +170,10 @@ def test_transferdata_template_with_dfs(
 def test_transferdata_template_raises_for_wrong_len(
     uttrekksbeskrivelse_success: StatbankUttrekksBeskrivelse,
 ):
-    with pytest.raises(KeyError):
+    with pytest.raises(
+        ValueError,
+        match="Number of dataframes in must match the number of subtables",
+    ):
         uttrekksbeskrivelse_success.transferdata_template([])
 
 
@@ -754,7 +757,12 @@ def test_check_round_data_manages_punctum_raises_error(
     datadict = transfer_data_fixture.copy()
     datadict = uttrekksbeskrivelse_success.round_data(datadict)
     datadict[subtable_name]["4"] = pd.Series(["1.15", "2.25", "3.35"])
-    with pytest.raises(StatbankValidateError):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"The string column \d+ in delfil1.dat should be rounded to 1 decimal places.",
+        ),
+    ):
         uttrekksbeskrivelse_success.validate(datadict)
 
 

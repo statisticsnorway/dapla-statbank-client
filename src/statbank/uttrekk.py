@@ -49,6 +49,7 @@ from .globals import UseDb
 from .statbank_logger import logger
 from .uttrekk_validations import StatbankUttrekkValidators
 from .uttrekk_validations import StatbankValidateError
+from .uttrekk_validations import StatbankValidateErrors
 
 
 class _UttrekksBeskrivelseDump(TypedDict):
@@ -429,7 +430,7 @@ class StatbankUttrekksBeskrivelse(StatbankAuth, StatbankUttrekkValidators):
         data: dict[str, pd.DataFrame],
         raise_errors: bool = False,
         ignore_codes_not_in_data: bool = False,
-    ) -> dict[str, ValueError]:
+    ) -> dict[str, StatbankValidateError]:
         """Uses the contents of itself to validate the data against.
 
         All validation happens locally, so dont be afraid of any data
@@ -449,7 +450,7 @@ class StatbankUttrekksBeskrivelse(StatbankAuth, StatbankUttrekkValidators):
         if not raise_errors:
             raise_errors = self.raise_errors
 
-        validation_errors: dict[str, ValueError] = {}
+        validation_errors: dict[str, StatbankValidateError] = {}
         logger.info("validating...")
 
         self._validate_number_dataframes(data=data)
@@ -482,7 +483,8 @@ class StatbankUttrekksBeskrivelse(StatbankAuth, StatbankUttrekkValidators):
         )
 
         if raise_errors and validation_errors:
-            raise StatbankValidateError(list(validation_errors.values()))
+            error_msg = f"Validation failed, with {len(validation_errors)} error(s)."
+            raise StatbankValidateErrors(error_msg, list(validation_errors.values()))
         logger.info(
             "validation finished (if nothing is logged over info level, everything should be fine.)",
         )

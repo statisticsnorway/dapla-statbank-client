@@ -18,7 +18,12 @@ def test_validate_raises_on_literal_nans_in_suppression():
     data["konflikt1.dat"]["Suppression_TapteArbeidsdagar"] = pd.Series(
         ["01", None, ":", "nan"],
     )
-    with pytest.raises(StatbankValidateError):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"Prikke-code not among allowed prikkecodes: \['01', '02', '04', ''\], in column 6 in DataFrame konflikt1.dat",
+        ),
+    ):
         filbesk.validate(data, raise_errors=True)
 
 
@@ -28,7 +33,12 @@ def test_validate_raises_on_literal_nans_data():
     data["konflikt1.dat"]["Arbeidstakarar"] = pd.Series(
         ["nan", "nan", "", None],
     )  # The last 3 are suppressed, so should raise error because of the first one...
-    with pytest.raises(StatbankValidateError):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match="Arbeidstakarar in konflikt1.dat has strings, that look like NAs / empty cells",
+        ),
+    ):
         filbesk.validate(data, raise_errors=True)
 
 

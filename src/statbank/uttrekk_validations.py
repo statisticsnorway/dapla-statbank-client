@@ -798,19 +798,24 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
 
 
 def _is_integer(col: pd.Series) -> bool | np.bool_:
-    """Checks if a column is an integer type."""
+    """Checks if a column is an integer type.
+
+    pd.api.types.is_integer_dtype don't consider object columns with only integers as a integer type.
+    """
     datatype = col.dtype
     return (pd.api.types.is_integer_dtype(datatype)) or (
-        col.map(lambda x: isinstance(x, int), na_action="ignore").all()
+        pd.api.types.is_object_dtype(col)
+        and col.map(lambda x: isinstance(x, int), na_action="ignore").all()
     )
 
 
 def _is_string(col: pd.Series) -> bool | np.bool_:
-    """Checks if a column is a string type."""
-    datatype = col.dtype
-    return (
-        pd.api.types.is_string_dtype(datatype)
-        and not pd.api.types.is_object_dtype(datatype)
-    ) or (
-        col.map(lambda x: isinstance(x, str), na_action="ignore").all()
-    )  # Object dtype, which is the standard string dtype in pandas < 3.0 not recognized.
+    """Checks if a column is a string type.
+
+    While pd.api.types.is_string_dtype do check if all instances is string, if the dtype is "object"
+    like we do here, it explitely don't skip null values while performing that check.
+    """
+    return (pd.api.types.is_string_dtype(col)) or (
+        pd.api.types.is_object_dtype(col)
+        and col.map(lambda x: isinstance(x, str), na_action="ignore").all()
+    )

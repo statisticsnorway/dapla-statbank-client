@@ -464,7 +464,6 @@ class StatbankUttrekksBeskrivelse(StatbankAuth, StatbankUttrekkValidators):
             validation_errors,
             ignore_codes_not_in_data,
         )
-        validation_errors = self._check_for_floats(data, validation_errors)
         validation_errors = self._check_for_literal_nans_in_strings(
             data,
             validation_errors,

@@ -733,9 +733,9 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         validation_errors: dict[str, StatbankValidateError],
     ) -> dict[str, StatbankValidateError]:
         data_to_validate = self._filter_away_suppressed_values(data)
-        col_num = int(variabel["kolonnenummer"]) - 1
+        col_num = int(variabel["kolonnenummer"])
         decimal_num = int(variabel["Antall_lagrede_desimaler"])
-        column = data_to_validate[deltabell_name].iloc[:, col_num]
+        column = data_to_validate[deltabell_name].iloc[:, col_num - 1]
 
         if column.isna().all():
             return validation_errors

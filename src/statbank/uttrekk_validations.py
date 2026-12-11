@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from abc import ABCMeta
 from abc import abstractmethod
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from typing import Self
+from typing import cast
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from statbank.api_types import DelTabellType
     from statbank.api_types import KodelisteTypeParsed
     from statbank.api_types import KolonneStatistikkvariabelType
@@ -13,6 +17,7 @@ if TYPE_CHECKING:
     from statbank.api_types import SuppressionCodeListType
 
 import pandas as pd
+import pyarrow as pa
 
 from statbank.statbank_logger import logger
 
@@ -20,8 +25,12 @@ from statbank.statbank_logger import logger
 NANS = ["nan", "na", "none", ".", "<NA>", "NA"]
 
 
-class StatbankValidateError(Exception):
+class StatbankValidateErrors(BaseExceptionGroup):
     """Use when raising errors stemming from the validators not running cleanly."""
+
+
+class StatbankValidateError(ValueError):
+    """A statbank validation error."""
 
 
 class StatbankUttrekkValidators(metaclass=ABCMeta):
@@ -60,8 +69,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _validate_number_columns(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         # Number of columns in data must match beskrivelse
         for deltabell_num, deltabell in enumerate(self.variables):
             deltabell_navn = deltabell["deltabell"]
@@ -78,8 +87,10 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                             {deltabell_navn}
                             BUT FOUND {len(data[deltabell_navn].columns)}
                             """
-                validation_errors[f"col_count_data_{deltabell_num}"] = ValueError(
-                    error_msg,
+                validation_errors[f"col_count_data_{deltabell_num}"] = (
+                    StatbankValidateError(
+                        error_msg,
+                    )
                 )
         for k, v in validation_errors.items():
             if "col_count_data" in k:
@@ -119,12 +130,12 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                     target_name = deltab_filter.columns[target_num - 1]
                     suppression_name = deltab_filter.columns[suppression_num - 1]
 
-                    if pd.api.types.is_integer_dtype(deltab_filter[target_name]):
+                    if _is_integer(deltab_filter[target_name]):
                         deltab_filter[target_name] = deltab_filter[target_name].astype(
                             "Int64",
                         )  # nullable type
 
-                    if pd.api.types.is_string_dtype(deltab_filter[target_name]):
+                    if _is_string(deltab_filter[target_name]):
                         deltab_filter[target_name] = deltab_filter[target_name].astype(
                             "string[pyarrow]",
                         )  # nullable type
@@ -145,8 +156,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_for_literal_nans_in_strings(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         # Filter out suppressed values
         data_validate = self._filter_away_suppressed_values(data)
         for name, df in data_validate.items():
@@ -167,7 +178,6 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 NANS,
                 validation_errors,
             )
-        del data_validate
 
         return validation_errors
 
@@ -176,8 +186,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         string_df: pd.DataFrame,
         name: str,
         nans: list[str],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         if len(string_df.columns):
             for col in string_df.columns:
                 try:
@@ -196,7 +206,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 nan_len = len(string_df[string_df[col].str.lower().isin(nans)])
                 if nan_len:
                     validation_errors[f"contains_string_nans_{name}_{col}"] = (
-                        ValueError(error_text)
+                        StatbankValidateError(error_text)
                     )
                     logger.warning(error_text)
         return validation_errors
@@ -206,8 +216,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         cat_df: pd.DataFrame,
         name: str,
         nans: list[str],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         if len(cat_df.columns):
             for col in cat_df.columns:
                 error_text = f"""{col} in {name} is a categorical but has strings,
@@ -222,15 +232,15 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 if nan_cats:
                     validation_errors[
                         f"contains_string_nans_in_category_{name}_{col}"
-                    ] = ValueError(error_text)
+                    ] = StatbankValidateError(error_text)
                     logger.warning(error_text)
         return validation_errors
 
     def _check_for_floats(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         for name, df in data.items():
             for col in df.select_dtypes("float").columns:
                 error_text = f"""{col} in {name} is a float.
@@ -238,8 +248,10 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 data = uttrekksbeskrivelse.round_data(data),
                 this rounds UP like SAS and Excel, not to-even as
                 Python does otherwise."""
-                validation_errors[f"contains_floats_{name}_{col}"] = ValueError(
-                    error_text,
+                validation_errors[f"contains_floats_{name}_{col}"] = (
+                    StatbankValidateError(
+                        error_text,
+                    )
                 )
                 logger.warning(error_text)
         return validation_errors
@@ -247,8 +259,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_time_formats(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         data_validate = self._filter_away_suppressed_values(data)
 
         # Time-columns should follow time format
@@ -276,15 +288,14 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 break
         else:
             logger.debug("Timeformat validation ok.")
-        del data_validate
 
         return validation_errors
 
     def _check_time_same_values_in_deltabeller(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         # Time-columns should have same values in all deltabeller
 
         for deltabell in self.variables:
@@ -309,8 +320,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         deltabell: DelTabellType,
         variabel: KolonneVariabelType,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         found: list[str] = []
         col_num = int(variabel["kolonnenummer"]) - 1
         for del_data in data.values():
@@ -323,13 +334,13 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                 if times_missing:
                     validation_errors[
                         f"time_missing_in_deltabell_{deltabell['deltabell']}"
-                    ] = ValueError(
+                    ] = StatbankValidateError(
                         f"""Time(s) {times_missing} missing in deltabell {deltabell["deltabell"]}""",
                     )
                 if times_extra:
                     validation_errors[
                         f"time_extra_in_deltabell_{deltabell['deltabell']}"
-                    ] = ValueError(
+                    ] = StatbankValidateError(
                         f"""Time(s) {times_extra} extra in deltabell {deltabell["deltabell"]}""",
                     )
         return validation_errors
@@ -339,8 +350,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         deltabell_name: str,
         variabel: KolonneVariabelType,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         col_num = int(variabel["kolonnenummer"]) - 1
         timeformat_raw = (
             variabel["Kodeliste_text"].split(" format = ")[1].strip().replace("Å", "å")
@@ -356,10 +367,12 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             )
             != 1
         ):
-            validation_errors[f"time_single_length_format_{col_num}"] = ValueError(
-                f"""Column number {col_num} does not have
+            validation_errors[f"time_single_length_format_{col_num}"] = (
+                StatbankValidateError(
+                    f"""Column number {col_num} does not have
                 a single time format
                 in the shape: {timeformat_raw}""",
+                )
             )
         if (
             len(timeformat_raw)
@@ -369,7 +382,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             .str.len()
             .unique()[0]
         ):
-            validation_errors[f"time_formatlength_{col_num}"] = ValueError(
+            validation_errors[f"time_formatlength_{col_num}"] = StatbankValidateError(
                 f"""Column number {col_num} does not match
                 time format in the shape: {timeformat_raw}""",
             )
@@ -402,20 +415,21 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         deltabell_name: str,
         col_num: int,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         nums: list[int] = [i for i, c in enumerate(timeformat_raw) if c.islower()]
         if nums:
             for num in nums:
                 col_validate = data[deltabell_name].iloc[:, col_num]
-                col_is_str = pd.api.types.is_string_dtype(col_validate)
-                if not col_is_str:
+                if not _is_string(col_validate):
                     col_validate = col_validate.astype("string[pyarrow]")
                 if not all(
                     col_validate.str[num].str.isdigit(),
                 ):
-                    validation_errors[f"time_non_digit_column{col_num}"] = ValueError(
-                        f"Character number {num} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                    validation_errors[f"time_non_digit_column{col_num}"] = (
+                        StatbankValidateError(
+                            f"Character number {num} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                        )
                     )
         return validation_errors
 
@@ -425,16 +439,18 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         deltabell_name: str,
         col_num: int,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         chars: dict[int, str] = {
             i: c for i, c in enumerate(timeformat_raw) if c.isupper()
         }
         if chars:
             for i, char in chars.items():
                 if not all(data[deltabell_name].iloc[:, col_num].str[i] == char):
-                    validation_errors[f"character_match_column{col_num}"] = ValueError(
-                        f"Should be capitalized character? Character {char}, character number {i} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                    validation_errors[f"character_match_column{col_num}"] = (
+                        StatbankValidateError(
+                            f"Should be capitalized character? Character {char}, character number {i} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                        )
                     )
         return validation_errors
 
@@ -444,8 +460,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         deltabell_name: str,
         col_num: int,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         specials: dict[int, str] = {
             i: c for i, c in enumerate(timeformat_raw) if not c.isalnum()
         }
@@ -453,7 +469,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             for i, special in specials.items():
                 if not all(data[deltabell_name].iloc[:, col_num].str[i] == special):
                     validation_errors[f"special_character_match_column{col_num}"] = (
-                        ValueError(
+                        StatbankValidateError(
                             f"Should be the special character {special}, character number {i} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
                         )
                     )
@@ -462,8 +478,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_suppression(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         if self.suppression:
             prikk_codes = [code["Kode"] for code in self.suppression]
             prikk_codes += [""]
@@ -486,8 +502,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         self,
         data: dict[str, pd.DataFrame],
         prikk_codes: list[str],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         for deltabell in self.variables:
             deltabell_name = deltabell["deltabell"]
             if "null_prikk_missing" in deltabell:
@@ -497,7 +513,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
                         data[deltabell_name].iloc[:, col_num].isin(prikk_codes),
                     ):
                         validation_errors[f"prikke_character_match_column{col_num}"] = (
-                            ValueError(
+                            StatbankValidateError(
                                 f"Prikke-code not among allowed prikkecodes: {prikk_codes}, in column {col_num} in DataFrame {deltabell_name}.",
                             )
                         )
@@ -506,8 +522,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_unique_combinations_categories_times(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         # Remove suppressed values first
         data_validate = self._filter_away_suppressed_values(data)
         # Get column-numbers containing categorical values per deltabell
@@ -522,7 +538,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             if df_colcheck.duplicated().any():
                 validation_errors[
                     f"duplicate_categorical_time_groups_{deltabell['deltabell']}"
-                ] = ValueError(
+                ] = StatbankValidateError(
                     f"There seems to be duplicate rows across the categorical values (including time) in deltabell {deltabell['deltabell']}.",
                 )
         for k in validation_errors:
@@ -532,7 +548,6 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             logger.debug(
                 "Found no duplicate combinations of categorical columns",
             )
-        del data_validate
 
         return validation_errors
 
@@ -554,14 +569,14 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _category_columns_are_strings(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         categorycode_not_string = []
         check_codes = self._get_check_codes()
         for deltabell_name, variabel in check_codes.items():
             for col_num in variabel:
                 col = data[deltabell_name].iloc[:, int(col_num) - 1]
-                if not pd.api.types.is_string_dtype(col):
+                if not _is_string(col):
                     categorycode_not_string += [
                         f"""{col_num} is a categorical column, but is not a string columns?
                             Convert the column to string before validating / transferring.
@@ -570,7 +585,7 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         if categorycode_not_string:
             logger.warning("Codes in data, outside codelist:")
             logger.warning("\n".join(categorycode_not_string))
-            validation_errors["categorycode_outside"] = ValueError(
+            validation_errors["categorycode_outside"] = StatbankValidateError(
                 categorycode_not_string,
             )
         else:
@@ -582,9 +597,9 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _category_code_usage(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
+        validation_errors: dict[str, StatbankValidateError],
         ignore_codes_not_in_data: bool = False,
-    ) -> dict[str, ValueError]:
+    ) -> dict[str, StatbankValidateError]:
         if not ignore_codes_not_in_data:
             validation_errors = self._check_category_code_usage_missing(
                 data,
@@ -598,8 +613,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_category_code_usage_missing(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         categorycode_missing = []
         check_codes = self._get_check_codes()
         for deltabell_name, variabel in check_codes.items():
@@ -627,8 +642,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_category_code_usage_outside(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         check_codes = self._get_check_codes()
         categorycode_outside = []
         for deltabell_name, variabel in check_codes.items():
@@ -652,7 +667,9 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         if categorycode_outside:
             logger.warning("Codes in data, outside codelist:")
             logger.warning("\n".join(categorycode_outside))
-            validation_errors["categorycode_outside"] = ValueError(categorycode_outside)
+            validation_errors["categorycode_outside"] = StatbankValidateError(
+                categorycode_outside,
+            )
         else:
             logger.debug(
                 "No codes in categorical columns outside codelist.",
@@ -662,8 +679,8 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
     def _check_statistikkvar_numerical(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         # Remove suppressed values first
         data_to_validate = self._filter_away_suppressed_values(data)
 
@@ -672,27 +689,30 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             for variabel in deltabell["statistikkvariabler"]:
                 col_num = int(variabel["kolonnenummer"]) - 1
                 col = data_to_validate[deltabell_name].iloc[:, col_num].copy()
+                if _is_string(col):
+                    col = col.str.replace(",", ".", regex=False).mask(
+                        col == "",
+                    )  # Empty cells is ok, because Statbanken allows it?
+
                 # Check if can be converted to float and int
                 try:
-                    if pd.api.types.is_string_dtype(col):
-                        col = col.str.replace(",", ".", regex=False).replace(
-                            "",
-                            "0",
-                        )  # Empty cells is ok, because Statbanken allows it?
                     col.astype("Float64")
                 except ValueError as e:
-                    validation_errors[
-                        f"statistikkvar_not_numerical_column{col_num}"
-                    ] = e
-        del data_to_validate
+                    try:
+                        error_msg = f"Column {col_num} is not numeric."
+                        raise StatbankValidateError(error_msg) from e  # noqa: TRY301
+                    except StatbankValidateError as e:
+                        validation_errors[
+                            f"statistikkvar_not_numerical_column{col_num}"
+                        ] = e
 
         return validation_errors
 
     def _check_rounding(
         self,
         data: dict[str, pd.DataFrame],
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         """If a column should have a set number of decimals, check if its a string, and how many places are used after the decimal seperator: ","."""
         for deltabell in self.variables:
             deltabell_name = deltabell["deltabell"]
@@ -710,50 +730,92 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         variabel: KolonneStatistikkvariabelType,
         data: dict[str, pd.DataFrame],
         deltabell_name: str,
-        validation_errors: dict[str, ValueError],
-    ) -> dict[str, ValueError]:
+        validation_errors: dict[str, StatbankValidateError],
+    ) -> dict[str, StatbankValidateError]:
         data_to_validate = self._filter_away_suppressed_values(data)
-        col_num = int(variabel["kolonnenummer"]) - 1
+        col_num = int(variabel["kolonnenummer"])
         decimal_num = int(variabel["Antall_lagrede_desimaler"])
-        error = False
-        column = (
-            data_to_validate[deltabell_name]
-            .iloc[:, col_num]
-            .copy()
-            .astype("string[pyarrow]")
-            .str.replace(".", ",", regex=False)
-        )
-        # Compensate for na / empty cells
-        column = column[(column != "") & (pd.notna(column))]
-        # If there are no rows left after removing empty, skip checking more
-        if not len(column):
-            return validation_errors
-        if decimal_num:
-            col_decimals = column.str.split(",").str[-1].str.len()
-            if (col_decimals != decimal_num).any():
-                error = True
-        elif not (
-            column.str.replace("-", "", regex=False)
-            .str.replace(",", "", regex=False)
-            .str.replace(".", "", regex=False)
-            .str.isdigit()
-            .all()
-        ):
-            error = True
+        column = data_to_validate[deltabell_name].iloc[:, col_num - 1]
 
-        if error:
-            error_text = f"""Check that string column {col_num} in
-            {deltabell_name} that should be rounded to
-            {decimal_num} decimal places,
-            has correct number of decimals. And consider converting from a
+        if column.isna().all():
+            return validation_errors
+
+        if pd.api.types.is_float_dtype(column.dtype):
+            error_msg = f"""Consider converting column {col_num} in {deltabell_name} from a
             non-rounded float to a string with this method:
             data = uttrekksbeskrivelse.round_data(data),
-        this rounds UP like SAS and Excel, not to-even as
-        Python does otherwise."""
+            this rounds UP like SAS and Excel, not to-even as
+            Python does otherwise."""
             validation_errors[f"rounding_error_{deltabell_name}_{col_num}"] = (
-                ValueError(error_text)
+                StatbankValidateError(error_msg)
             )
-            logger.warning(error_text)
-        del data_to_validate
+            logger.warning(error_msg)
+            return validation_errors
+
+        if column.map(lambda x: isinstance(x, Decimal), na_action="ignore").any():
+            array = pa.array(column, from_pandas=True)
+            column = pd.Series(pd.arrays.ArrowExtensionArray(array), name=column.name)
+
+        if _is_integer(column):
+            if decimal_num != 0:
+                error_msg = f"""The column {col_num} in {deltabell_name} should have {decimal_num} decimal places, but is an integer column."""
+                validation_errors[f"rounding_error_{deltabell_name}_{col_num}"] = (
+                    StatbankValidateError(error_msg)
+                )
+                logger.warning(error_msg)
+            return validation_errors
+
+        if isinstance(column.dtype, pd.ArrowDtype) and pa.types.is_decimal(
+            column.dtype.pyarrow_dtype,
+        ):
+            pyarrow_dtype = cast(
+                (pa.Decimal128Type | pa.Decimal256Type),
+                column.dtype.pyarrow_dtype,
+            )
+            if pyarrow_dtype.scale != decimal_num:
+                error_msg = f"""The column {col_num} in {deltabell_name} should be rounded to {decimal_num} decimal places, has {pyarrow_dtype.scale} decimal places."""
+                validation_errors[f"rounding_error_{deltabell_name}_{col_num}"] = (
+                    StatbankValidateError(error_msg)
+                )
+                logger.warning(error_msg)
+
+            return validation_errors
+
+        col_decimals = (
+            column.str.replace(".", ",", regex=False)
+            .str.partition(",")
+            .iloc[:, -1]
+            .str.len()
+        )
+        if (col_decimals != decimal_num).any(skipna=True):
+            error_msg = f"""The string column {col_num} in {deltabell_name} should be rounded to {decimal_num} decimal places."""
+            validation_errors[f"rounding_error_{deltabell_name}_{col_num}"] = (
+                StatbankValidateError(error_msg)
+            )
+            logger.warning(error_msg)
 
         return validation_errors
+
+
+def _is_integer(col: pd.Series) -> bool | np.bool_:
+    """Checks if a column is an integer type.
+
+    pd.api.types.is_integer_dtype don't consider object columns with only integers as a integer type.
+    """
+    datatype = col.dtype
+    return (pd.api.types.is_integer_dtype(datatype)) or (
+        pd.api.types.is_object_dtype(col)
+        and col.map(lambda x: isinstance(x, int), na_action="ignore").all()
+    )
+
+
+def _is_string(col: pd.Series) -> bool | np.bool_:
+    """Checks if a column is a string type.
+
+    While pd.api.types.is_string_dtype do check if all instances is string, if the dtype is "object"
+    like we do here, it explitely don't skip null values while performing that check.
+    """
+    return (pd.api.types.is_string_dtype(col)) or (
+        pd.api.types.is_object_dtype(col)
+        and col.map(lambda x: isinstance(x, str), na_action="ignore").all()
+    )

@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
+    from statbank.uttrekk_validations import StatbankValidateError
+
     from .api_types import QueryWholeType
 
 from .auth import StatbankAuth
@@ -306,7 +308,7 @@ class StatbankClient(StatbankAuth):
         tableid: str = "00000",
         raise_errors: bool = False,
         ignore_codes_not_in_data: bool = False,
-    ) -> dict[str, ValueError]:
+    ) -> dict[str, StatbankValidateError]:
         """Gets an "uttrekksbeskrivelse" and validates the data against this.
 
         All validation happens locally, so dont be afraid of any data
@@ -319,7 +321,7 @@ class StatbankClient(StatbankAuth):
             ignore_codes_not_in_data: If set to True, will hide messages about codes in klass that are missing from the data.
 
         Returns:
-            dict[str, str]: A dictionary of the errors the validation wants to raise.
+             A dictionary of the errors the validation wants to raise.
         """
         self._validate_params_action(tableid)
         validator = StatbankUttrekksBeskrivelse(

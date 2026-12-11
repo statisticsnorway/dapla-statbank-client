@@ -5,6 +5,7 @@ import getpass
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from decimal import Decimal
@@ -170,7 +171,10 @@ def test_transferdata_template_with_dfs(
 def test_transferdata_template_raises_for_wrong_len(
     uttrekksbeskrivelse_success: StatbankUttrekksBeskrivelse,
 ):
-    with pytest.raises(KeyError):
+    with pytest.raises(
+        ValueError,
+        match="Number of dataframes in must match the number of subtables",
+    ):
         uttrekksbeskrivelse_success.transferdata_template([])
 
 
@@ -754,8 +758,141 @@ def test_check_round_data_manages_punctum_raises_error(
     datadict = transfer_data_fixture.copy()
     datadict = uttrekksbeskrivelse_success.round_data(datadict)
     datadict[subtable_name]["4"] = pd.Series(["1.15", "2.25", "3.35"])
-    with pytest.raises(StatbankValidateError):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"The string column \d+ in delfil1.dat should be rounded to 1 decimal places.",
+        ),
+    ):
         uttrekksbeskrivelse_success.validate(datadict)
+
+
+def test_check_round_data_decimal(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    subtable_name = next(iter(transfer_data_fixture))
+
+    uttrekksbeskrivelse = StatbankUttrekksBeskrivelse(
+        data=uttrekksbeskrivelse_data,
+        raise_errors=True,
+        config=config_fixture,
+        auth=auth_fixture,
+    )
+
+    transfer_data_fixture[subtable_name]["3"] = pd.Series(
+        [Decimal(2), Decimal(2), Decimal(4)],
+    )
+    transfer_data_fixture[subtable_name]["4"] = pd.Series(
+        [Decimal("1.15"), Decimal("2.25"), None],
+    )
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"The column 4 in delfil1\.dat should be rounded to 1 decimal places, has 2 decimal places\.",
+        ),
+    ):
+        uttrekksbeskrivelse.validate(transfer_data_fixture)
+
+
+def test_check_round_data_pyarrow_decimal(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    subtable_name = next(iter(transfer_data_fixture))
+
+    uttrekksbeskrivelse = StatbankUttrekksBeskrivelse(
+        data=uttrekksbeskrivelse_data,
+        raise_errors=True,
+        config=config_fixture,
+        auth=auth_fixture,
+    )
+
+    transfer_data_fixture[subtable_name]["3"] = pd.Series(
+        [2, 3, 4],
+        dtype=pd.ArrowDtype(pa.decimal128(precision=2, scale=0)),
+    )
+    transfer_data_fixture[subtable_name]["4"] = pd.Series(
+        ["1.15", "2.25", None],
+        dtype=pd.ArrowDtype(pa.decimal256(precision=4, scale=2)),
+    )
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"The column 4 in delfil1\.dat should be rounded to 1 decimal places, has 2 decimal places\.",
+        ),
+    ):
+        uttrekksbeskrivelse.validate(transfer_data_fixture, raise_errors=True)
+
+
+def test_check_round_data_int_as_decimal(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    subtable_name = next(iter(transfer_data_fixture))
+
+    uttrekksbeskrivelse = StatbankUttrekksBeskrivelse(
+        data=uttrekksbeskrivelse_data,
+        raise_errors=True,
+        config=config_fixture,
+        auth=auth_fixture,
+    )
+
+    transfer_data_fixture[subtable_name]["3"] = pd.Series(
+        [2, 3, 4],
+        dtype=pd.Int64Dtype(),
+    )
+    transfer_data_fixture[subtable_name]["4"] = pd.Series(
+        [1, 2, 3],
+        dtype=pd.Int64Dtype(),
+    )
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"The column 4 in delfil1\.dat should have 1 decimal places, but is an integer column\.",
+        ),
+    ):
+        uttrekksbeskrivelse.validate(transfer_data_fixture, raise_errors=True)
+
+
+def test_check_round_data_float_as_decimal(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    subtable_name = next(iter(transfer_data_fixture))
+
+    uttrekksbeskrivelse = StatbankUttrekksBeskrivelse(
+        data=uttrekksbeskrivelse_data,
+        raise_errors=True,
+        config=config_fixture,
+        auth=auth_fixture,
+    )
+
+    transfer_data_fixture[subtable_name]["3"] = pd.Series(
+        [2, 3, 4],
+        dtype=pd.Int64Dtype(),
+    )
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=re.compile(
+                r"^Consider converting column 4 in delfil1\.dat from a\n?\s*non-rounded float to a string with this method:",
+            ),
+        ),
+    ):
+        uttrekksbeskrivelse.validate(transfer_data_fixture, raise_errors=True)
 
 
 def test_round_data_decimal(
@@ -863,7 +1000,7 @@ def test_round_data_handles_null(
 
     transfer_data_fixture[subtable_name]["3"] = pd.Series(
         ["1.5", None, "3.5"],
-    ).map(Decimal)
+    ).map(Decimal, na_action="ignore")
     transfer_data_fixture[subtable_name]["4"] = pd.Series(
         ["1.15", None, "3.35"],
         dtype=pd.ArrowDtype(pa.decimal256(precision=4, scale=2)),

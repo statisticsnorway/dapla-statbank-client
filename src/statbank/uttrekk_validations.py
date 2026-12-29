@@ -356,35 +356,28 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         timeformat_raw = (
             variabel["Kodeliste_text"].split(" format = ")[1].strip().replace("Å", "å")
         )
-        # Check length of coloumn matches length of format
-        if (
-            len(
-                data[deltabell_name]
-                .iloc[:, col_num]
-                .astype("string[pyarrow]")
-                .str.len()
-                .unique(),
-            )
-            != 1
-        ):
+        col_str = data[deltabell_name].iloc[:, col_num].astype("string[pyarrow]")
+        col_lengths = col_str.str.len()
+        # Check length of column matches length of format
+        non_na_lengths = col_lengths.dropna()
+        if len(non_na_lengths.unique()) > 1:
+            lengths_display = _format_unique_lengths(non_na_lengths)
             validation_errors[f"time_single_length_format_{col_num}"] = (
                 StatbankValidateError(
-                    f"""Column number {col_num} does not have
-                a single time format
-                in the shape: {timeformat_raw}""",
+                    f"Column number {col_num} in DataFrame {deltabell_name} does not have "
+                    f"a single time format in the shape: {timeformat_raw} "
+                    f"(found lengths: {lengths_display})",
                 )
             )
-        if (
-            len(timeformat_raw)
-            != data[deltabell_name]
-            .iloc[:, col_num]
-            .astype("string[pyarrow]")
-            .str.len()
-            .unique()[0]
-        ):
+        length_mismatch_mask = (col_lengths != len(timeformat_raw)).fillna(value=True)
+        if length_mismatch_mask.any():
+            found_lengths = _format_unique_lengths(col_lengths[length_mismatch_mask])
+            sample_values = _format_sample_values(col_str[length_mismatch_mask])
             validation_errors[f"time_formatlength_{col_num}"] = StatbankValidateError(
-                f"""Column number {col_num} does not match
-                time format in the shape: {timeformat_raw}""",
+                f"Column number {col_num} in DataFrame {deltabell_name} does not match "
+                f"time format in the shape: {timeformat_raw} "
+                f"(expected length {len(timeformat_raw)}, found length(s): {found_lengths}; "
+                f"sample value(s): {sample_values})",
             )
 
         validation_errors = self._check_time_nums(
@@ -418,19 +411,19 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
         validation_errors: dict[str, StatbankValidateError],
     ) -> dict[str, StatbankValidateError]:
         nums: list[int] = [i for i, c in enumerate(timeformat_raw) if c.islower()]
-        if nums:
-            for num in nums:
-                col_validate = data[deltabell_name].iloc[:, col_num]
-                if not _is_string(col_validate):
-                    col_validate = col_validate.astype("string[pyarrow]")
-                if not all(
-                    col_validate.str[num].str.isdigit(),
-                ):
-                    validation_errors[f"time_non_digit_column{col_num}"] = (
-                        StatbankValidateError(
-                            f"Character number {num} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
-                        )
+        col_validate = data[deltabell_name].iloc[:, col_num].astype("string[pyarrow]")
+        for num in nums:
+            is_digit_mask = col_validate.str[num].str.isdigit().fillna(value=False)
+            if not is_digit_mask.all():
+                sample_values = _format_sample_values(col_validate[~is_digit_mask])
+                validation_errors[f"time_non_digit_column{col_num}"] = (
+                    StatbankValidateError(
+                        f"Character number {num} in column {col_num} in DataFrame {deltabell_name}, "
+                        f"does not match format {timeformat_raw} "
+                        f"(expected digit, sample value(s): {sample_values})",
                     )
+                )
+                break
         return validation_errors
 
     @staticmethod
@@ -445,13 +438,24 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             i: c for i, c in enumerate(timeformat_raw) if c.isupper()
         }
         if chars:
+            col_validate = (
+                data[deltabell_name].iloc[:, col_num].astype("string[pyarrow]")
+            )
             for i, char in chars.items():
-                if not all(data[deltabell_name].iloc[:, col_num].str[i] == char):
+                char_match_mask = (col_validate.str[i] == char).fillna(value=False)
+                if not char_match_mask.all():
+                    sample_values = _format_sample_values(
+                        col_validate[~char_match_mask],
+                    )
                     validation_errors[f"character_match_column{col_num}"] = (
                         StatbankValidateError(
-                            f"Should be capitalized character? Character {char}, character number {i} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                            f"Should be capitalized character? Character {char}, character number {i} "
+                            f"in column {col_num} in DataFrame {deltabell_name}, "
+                            f"does not match format {timeformat_raw} "
+                            f"(sample value(s): {sample_values})",
                         )
                     )
+                    break
         return validation_errors
 
     @staticmethod
@@ -466,13 +470,26 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             i: c for i, c in enumerate(timeformat_raw) if not c.isalnum()
         }
         if specials:
+            col_validate = (
+                data[deltabell_name].iloc[:, col_num].astype("string[pyarrow]")
+            )
             for i, special in specials.items():
-                if not all(data[deltabell_name].iloc[:, col_num].str[i] == special):
+                special_match_mask = (col_validate.str[i] == special).fillna(
+                    value=False,
+                )
+                if not special_match_mask.all():
+                    sample_values = _format_sample_values(
+                        col_validate[~special_match_mask],
+                    )
                     validation_errors[f"special_character_match_column{col_num}"] = (
                         StatbankValidateError(
-                            f"Should be the special character {special}, character number {i} in column {col_num} in DataFrame {deltabell_name}, does not match format {timeformat_raw}",
+                            f"Should be the special character {special}, character number {i} "
+                            f"in column {col_num} in DataFrame {deltabell_name}, "
+                            f"does not match format {timeformat_raw} "
+                            f"(sample value(s): {sample_values})",
                         )
                     )
+                    break
         return validation_errors
 
     def _check_suppression(
@@ -795,6 +812,21 @@ class StatbankUttrekkValidators(metaclass=ABCMeta):
             logger.warning(error_msg)
 
         return validation_errors
+
+
+def _format_unique_lengths(lengths: pd.Series) -> str:
+    """Format unique string lengths for time-validation error messages."""
+    return ", ".join(
+        "NA" if pd.isna(length) else str(length) for length in lengths.unique()
+    )
+
+
+def _format_sample_values(values: pd.Series, limit: int = 5) -> str:
+    """Format a bounded sample of offending values for time-validation error messages."""
+    return ", ".join(
+        "NA" if pd.isna(value) else repr(str(value))
+        for value in values.unique()[:limit]
+    )
 
 
 def _is_integer(col: pd.Series) -> bool | np.bool_:

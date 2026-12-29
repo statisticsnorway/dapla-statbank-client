@@ -29,6 +29,7 @@ from statbank.transfer import StatbankTransfer
 from statbank.uttrekk import StatbankUttrekksBeskrivelse
 from statbank.uttrekk import UttrekksBeskrivelseData
 from statbank.uttrekk_validations import StatbankValidateError
+from statbank.uttrekk_validations import StatbankValidateErrors
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1263,3 +1264,347 @@ def test_uttrekksbeskrivelse_to_json_returns_string(
     content = uttrekksbeskrivelse_success.to_json()
     assert isinstance(content, str)
     json.loads(content)
+
+
+def _make_uttrekk_with_time_format(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    time_format: str,
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+    *,
+    raise_errors: bool = False,
+) -> StatbankUttrekksBeskrivelse:
+    uttrekksbeskrivelse_data.variables[0]["variabler"][1][
+        "Kodeliste_text"
+    ] = f"Tidsperioden for tabelldataene, enhet = år, format = {time_format}"
+    return StatbankUttrekksBeskrivelse(
+        data=uttrekksbeskrivelse_data,
+        raise_errors=raise_errors,
+        config=config_fixture,
+        auth=auth_fixture,
+    )
+
+
+@pytest.mark.parametrize(
+    "time_series",
+    [
+        pytest.param(
+            pd.Series(["2024", "2024", "2024"], dtype="string[pyarrow]"),
+            id="string-pyarrow",
+        ),
+        pytest.param(
+            pd.Series(["2024", "2024", "2024"], dtype="string[python]"),
+            id="string-python",
+        ),
+        pytest.param(
+            pd.Series(["2024", "2024", "2024"]),
+            id="default-str",
+        ),
+        pytest.param(
+            pd.Series(["2024", "2024", "2024"], dtype="object"),
+            id="object",
+        ),
+        pytest.param(
+            pd.Series([2024, 2024, 2024]),
+            id="int",
+        ),
+    ],
+)
+def test_validate_time_format_range_with_short_year_reports_validation_errors(
+    time_series: pd.Series,
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    uttrekk = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå-åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data = uttrekk.round_data(transfer_data_fixture)
+    data["delfil1.dat"]["2"] = time_series
+
+    errors = uttrekk.validate(data)
+
+    assert set(errors) == {
+        "time_formatlength_1",
+        "time_non_digit_column1",
+        "special_character_match_column1",
+    }
+    for err in errors.values():
+        assert isinstance(err, StatbankValidateError)
+        assert "åååå-åååå" in str(err)
+        assert "delfil1.dat" in str(err)
+        assert "'2024'" in str(err)
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"Column number 1 in DataFrame delfil1\.dat does not match time format in the shape: åååå-åååå \(expected length 9, found length\(s\): 4; sample value\(s\): '2024'\)",
+        ),
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"Character number 5 in column 1 in DataFrame delfil1\.dat, does not match format åååå-åååå",
+        ),
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"Should be the special character -, character number 4 in column 1 in DataFrame delfil1\.dat, does not match format åååå-åååå",
+        ),
+        check=lambda eg: isinstance(eg, StatbankValidateErrors),
+    ):
+        uttrekk.validate(data, raise_errors=True)
+
+
+@pytest.mark.parametrize("dtype", ["string[pyarrow]", "str"])
+def test_validate_time_format_single_year_with_range_reports_validation_error(
+    dtype: str,
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    uttrekk = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=True,
+    )
+    data = uttrekk.round_data(transfer_data_fixture)
+    data["delfil1.dat"]["2"] = pd.Series(
+        ["2020-2024", "2020-2024", "2021-2025"],
+        dtype=dtype,
+    )
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(
+            StatbankValidateError,
+            match=r"Column number 1 in DataFrame delfil1\.dat does not match time format in the shape: åååå \(expected length 4, found length\(s\): 9; sample value\(s\): '2020-2024', '2021-2025'\)",
+        ),
+        check=lambda eg: isinstance(eg, StatbankValidateErrors),
+    ):
+        uttrekk.validate(data)
+
+
+@pytest.mark.parametrize(
+    "time_series",
+    [
+        pytest.param(
+            pd.Series([pd.NA, pd.NA, pd.NA], dtype="string[pyarrow]"),
+            id="all-pd-na",
+        ),
+        pytest.param(
+            pd.Series([None, "2024", "2025"]),
+            id="leading-none",
+        ),
+        pytest.param(
+            pd.Series(["2024", pd.NA, "2025"], dtype="string[pyarrow]"),
+            id="middle-pd-na",
+        ),
+        pytest.param(
+            pd.Series([None, "2024", "2025"], dtype="object"),
+            id="object-none",
+        ),
+    ],
+)
+def test_validate_time_format_with_na_values_reports_validation_error(
+    time_series: pd.Series,
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    uttrekk = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data = uttrekk.round_data(transfer_data_fixture)
+    data["delfil1.dat"]["2"] = time_series
+
+    errors = uttrekk.validate(data)
+
+    assert "time_formatlength_1" in errors
+    assert "time_non_digit_column1" in errors
+    assert "NA" in str(errors["time_formatlength_1"])
+    assert "åååå" in str(errors["time_formatlength_1"])
+    assert "delfil1.dat" in str(errors["time_formatlength_1"])
+    assert "NA" in str(errors["time_non_digit_column1"])
+
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(StatbankValidateError, match=r"åååå.*NA"),
+        pytest.RaisesExc(StatbankValidateError, match=r"Character number 0.*NA"),
+        check=lambda eg: isinstance(eg, StatbankValidateErrors),
+    ):
+        uttrekk.validate(data, raise_errors=True)
+
+
+@pytest.mark.parametrize(
+    ("time_format", "values", "dtype"),
+    [
+        ("åååå-åååå", ["2020-2024", "2020-2024", "2021-2025"], "string[pyarrow]"),
+        ("åååå-åååå", ["2020-2024", "2020-2024", "2021-2025"], "str"),
+        ("åååå", ["2024", "2024", "2025"], "string[pyarrow]"),
+        ("ååååMmm", ["2024M01", "2024M02", "2024M03"], "string[pyarrow]"),
+    ],
+)
+def test_validate_time_format_valid_values_pass(
+    time_format: str,
+    values: list[str],
+    dtype: str,
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    uttrekk = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        time_format,
+        config_fixture,
+        auth_fixture,
+        raise_errors=True,
+    )
+    data = uttrekk.round_data(transfer_data_fixture)
+    data["delfil1.dat"]["2"] = pd.Series(values, dtype=dtype)
+
+    errors = uttrekk.validate(data)
+    assert errors == {}
+
+
+def test_validate_time_format_mixed_lengths_reports_both_length_errors(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    uttrekk = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data = uttrekk.round_data(transfer_data_fixture)
+    data["delfil1.dat"]["2"] = pd.Series(
+        ["2024", "2020-2024", "2025"],
+        dtype="string[pyarrow]",
+    )
+
+    errors = uttrekk.validate(data)
+
+    assert set(errors) == {"time_single_length_format_1", "time_formatlength_1"}
+    assert "found lengths: 4, 9" in str(errors["time_single_length_format_1"])
+    assert "delfil1.dat" in str(errors["time_single_length_format_1"])
+    assert "'2020-2024'" in str(errors["time_formatlength_1"])
+
+
+def test_validate_time_format_invalid_digit_char_and_special(
+    uttrekksbeskrivelse_data: UttrekksBeskrivelseData,
+    transfer_data_fixture: dict[str, pd.DataFrame],
+    config_fixture: StatbankConfig,
+    auth_fixture: requests.auth.AuthBase,
+):
+    # Non-digit in digit position
+    uttrekk_year = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data_year = uttrekk_year.round_data(transfer_data_fixture)
+    data_year["delfil1.dat"]["2"] = pd.Series(
+        ["2024", "202a", "2025"],
+        dtype="string[pyarrow]",
+    )
+    errors_year = uttrekk_year.validate(data_year)
+    assert set(errors_year) == {"time_non_digit_column1"}
+    assert "Character number 3" in str(errors_year["time_non_digit_column1"])
+    assert "'202a'" in str(errors_year["time_non_digit_column1"])
+
+    # Wrong capitalized character in format ååååMmm
+    uttrekk_month = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "ååååMmm",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data_month = uttrekk_month.round_data(transfer_data_fixture)
+    data_month["delfil1.dat"]["2"] = pd.Series(
+        ["2024M01", "2024m02", "2024M03"],
+        dtype="string[pyarrow]",
+    )
+    errors_month = uttrekk_month.validate(data_month)
+    assert set(errors_month) == {"character_match_column1"}
+    assert "Character M, character number 4" in str(
+        errors_month["character_match_column1"],
+    )
+    assert "'2024m02'" in str(errors_month["character_match_column1"])
+
+    # Wrong special character in format åååå-åååå
+    uttrekk_range = _make_uttrekk_with_time_format(
+        uttrekksbeskrivelse_data,
+        "åååå-åååå",
+        config_fixture,
+        auth_fixture,
+        raise_errors=False,
+    )
+    data_range = uttrekk_range.round_data(transfer_data_fixture)
+    data_range["delfil1.dat"]["2"] = pd.Series(
+        ["2020-2024", "2020/2024", "2021-2025"],
+        dtype="string[pyarrow]",
+    )
+    errors_range = uttrekk_range.validate(data_range)
+    assert set(errors_range) == {"special_character_match_column1"}
+    assert "special character -, character number 4" in str(
+        errors_range["special_character_match_column1"],
+    )
+    assert "'2020/2024'" in str(errors_range["special_character_match_column1"])
+
+
+def test_check_time_helpers_directly_handle_short_na_and_int(
+    uttrekksbeskrivelse_success: StatbankUttrekksBeskrivelse,
+):
+    short_pyarrow = {
+        "delfil1.dat": pd.DataFrame(
+            {"tid": pd.Series(["2024"], dtype="string[pyarrow]")},
+        ),
+    }
+    int_data = {"delfil1.dat": pd.DataFrame({"tid": pd.Series([2024])})}
+    na_data = {
+        "delfil1.dat": pd.DataFrame(
+            {"tid": pd.Series([pd.NA], dtype="string[pyarrow]")},
+        ),
+    }
+
+    for dataset in (short_pyarrow, int_data, na_data):
+        nums_err = uttrekksbeskrivelse_success._check_time_nums(  # noqa: SLF001
+            "åååå-åååå",
+            "delfil1.dat",
+            0,
+            dataset,
+            {},
+        )
+        chars_err = uttrekksbeskrivelse_success._check_time_chars(  # noqa: SLF001
+            "ååååMmm",
+            "delfil1.dat",
+            0,
+            dataset,
+            {},
+        )
+        specials_err = uttrekksbeskrivelse_success._check_time_specials(  # noqa: SLF001
+            "åååå-åååå",
+            "delfil1.dat",
+            0,
+            dataset,
+            {},
+        )
+        assert "time_non_digit_column0" in nums_err
+        assert "character_match_column0" in chars_err
+        assert "special_character_match_column0" in specials_err
